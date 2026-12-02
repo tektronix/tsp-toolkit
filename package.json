@@ -723,7 +723,7 @@
                 },
                 {
                     "command": "tsp.openTerminalIP",
-                    "when": "view == InstrumentsExplorer && (viewItem =~ /CONN.*Enabled.*/ || viewItem =~ /CONN.*Hidden.*/) && !(viewItem =~ /CONN.*Connected.*/)",
+                    "when": "view == InstrumentsExplorer && (viewItem =~ /CONN.*Enabled.*/ || viewItem =~ /CONN.*Hidden.*/) && !(viewItem =~ /CONN.*Connected.*/) && !(viewItem =~ /CONN.*Connecting.*/)",
                     "group": "inline"
                 },
                 {

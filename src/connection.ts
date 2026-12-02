@@ -128,6 +128,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
     private _terminal: vscode.Terminal | undefined = undefined
     private _background_process: child.ChildProcess | undefined = undefined
     private _updateInProgress = false
+    private _connectInProgress = false
 
     readonly onChangedStatus: vscode.Event<ConnectionStatus | undefined> =
         this._onChangedStatus.event
@@ -1293,18 +1294,28 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             func: "Connection.connect()",
         }
 
-        const orig_status = this.status
-        //this.status = ConnectionStatus.Connected
-
-        if (this._parent) {
-            this._parent.savingTspOutput = false
+        if (this._connectInProgress) {
+            return false
         }
 
-        if (!this._terminal) {
-            Log.debug("Creating terminal", LOGLOC)
+        if (this._terminal) {
+            this.showTerminal()
+            return true
+        }
 
+        // Set this before starting progress or connection work so duplicate
+        // command invocations cannot start a second attempt in the same tick.
+        this._connectInProgress = true
+        try {
+            const orig_status = this.status
+
+            if (this._parent) {
+                this._parent.savingTspOutput = false
+            }
+
+            Log.debug("Creating terminal", LOGLOC)
             if (progressContext) {
-                return this.runConnectFlowWithTimeout(
+                return await this.runConnectFlowWithTimeout(
                     name,
                     progressContext.progress,
                     progressContext.token,
@@ -1330,10 +1341,9 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             )
 
             return result ?? false
+        } finally {
+            this._connectInProgress = false
         }
-
-        this.showTerminal()
-        return true
     }
 
     showTerminal() {
