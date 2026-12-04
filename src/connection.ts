@@ -333,12 +333,12 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
     ): Promise<boolean> {
         const configuredTimeout = vscode.workspace
             .getConfiguration("tsp")
-            .get<number>("connectionTimeout", 30)
+            .get<number>("connectionTimeout", 100)
 
         const timeoutSeconds =
             Number.isFinite(configuredTimeout) && configuredTimeout >= 0
                 ? configuredTimeout
-                : 30
+                : 100
 
         // A timeout of 0 explicitly disables the connection timeout.
         if (timeoutSeconds === 0) {

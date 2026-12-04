@@ -32,11 +32,14 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - Sweep points, list checkbox and edit button disabled if any of the sweep channels is invalid
 - **tsp-toolkit-script-gen** - The Open Script button now highlights only while its script tab is open.
 - **tsp-toolkit-script-gen** - Keep the status banner visible at the top while scrolling the UI.
+- Increased the default instrument connection timeout from 30 to 100 seconds to allow more time for authentication and connection setup.
 
 ### Fixed
 - **tsp-toolkit-script-gen** - Waiting on more than two other channels of the same role no longer skips one of them
 - **tsp-toolkit-script-gen** - Measurement buffers of MPSU channels are now referenced correctly in generated scripts
 - **tsp-toolkit-script-gen** - Updated Script Gen styling to remain compatible with VSCode's theme variables
+- Hide the inline Connect action for a resource while it is connecting and ignore duplicate attempts for the same instrument.
+- Close the credential prompts when an instrument connection is cancelled or times out.
 
 ## [1.6.0]
 
