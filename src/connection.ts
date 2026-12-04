@@ -514,8 +514,12 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                         return false
                     }
 
-                    const login_details =
-                        await this.promptDetails(login_required)
+                    // Cancel the input box with the connection attempt so the
+                    // in-progress guard can be released after timeout or cancel.
+                    const login_details = await this.promptDetails(
+                        login_required,
+                        cancel,
+                    )
 
                     // check after await: user may cancel while input box is open
                     if (cancelIfRequested()) {
@@ -887,11 +891,14 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         }
     }
 
-    async promptDetails(reqs: {
-        username: boolean
-        password: boolean
-        keyring?: string
-    }): Promise<{
+    async promptDetails(
+        reqs: {
+            username: boolean
+            password: boolean
+            keyring?: string
+        },
+        token: vscode.CancellationToken,
+    ): Promise<{
         username?: string
         password?: string
         keyring?: string
@@ -920,12 +927,15 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         }
 
         if (reqs.username) {
-            const username = await vscode.window.showInputBox({
-                title: "Enter Username",
-                placeHolder: "Username -- Leave blank for default user",
-                prompt: "Enter the username for the instrument to which you are trying to connect.",
-                ignoreFocusOut: true,
-            })
+            const username = await vscode.window.showInputBox(
+                {
+                    title: "Enter Username",
+                    placeHolder: "Username -- Leave blank for default user",
+                    prompt: "Enter the username for the instrument to which you are trying to connect.",
+                    ignoreFocusOut: true,
+                },
+                token,
+            )
 
             // Escape was pressed: cancel the login attempt instead of treating it as a blank username
             if (username === undefined) {
@@ -936,17 +946,20 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         }
 
         if (reqs.password) {
-            const password = await vscode.window.showInputBox({
-                title: "Enter Password",
-                placeHolder: "password",
-                password: true,
-                prompt: "Enter the password for the instrument to which you are trying to connect.",
-                ignoreFocusOut: true,
-                validateInput: (value: string) =>
-                    value.length === 0
-                        ? "Password field cannot be empty"
-                        : null,
-            })
+            const password = await vscode.window.showInputBox(
+                {
+                    title: "Enter Password",
+                    placeHolder: "password",
+                    password: true,
+                    prompt: "Enter the password for the instrument to which you are trying to connect.",
+                    ignoreFocusOut: true,
+                    validateInput: (value: string) =>
+                        value.length === 0
+                            ? "Password field cannot be empty"
+                            : null,
+                },
+                token,
+            )
 
             // Escape was pressed: cancel the login attempt instead of treating it as incorrect credentials
             if (password === undefined) {
