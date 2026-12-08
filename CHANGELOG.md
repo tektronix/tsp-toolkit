@@ -17,6 +17,32 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
     Highlights -- Feature which needs to highlighted for the release.
 -->
 
+## [1.6.1]
+
+### Added
+- **tsp-toolkit-trigger-flow** - Notes added to Trigger Model blocks are converted to comments in the generated TSP script.
+- **tsp-toolkit-script-gen** - Tab key can be used to jump to the next input in the list edit window.
+- **tsp-toolkit-script-gen** - "Save As" option for generated script
+- **tsp-toolkit-script-gen** - tsp-link support (all supported slot channels are listed in UI along with module model)
+
+### Changed
+- **tsp-toolkit-script-gen** - Dramatically simplify and shorten generated scripts, making them easier to read and understand
+- **tsp-toolkit-script-gen** - Source Limit I/V are now added/removed based on source function value
+- **tsp-toolkit-script-gen** - Changing the channel ID now preserves compatible settings and list points while adjusting values to the new device’s supported limits.
+- **tsp-toolkit-script-gen** - Sweep points, list checkbox and edit button disabled if any of the sweep channels is invalid
+- **tsp-toolkit-script-gen** - The Open Script button now highlights only while its script tab is open.
+- **tsp-toolkit-script-gen** - Keep the status banner visible at the top while scrolling the UI.
+- **tsp-toolkit-script-gen** - Tab key can be used to submit the value and move to the next input in the list.
+- Increased the default instrument connection timeout from 30 to 100 seconds to allow more time for authentication and connection setup.
+
+### Fixed
+- **tsp-toolkit-script-gen** - Waiting on more than two other channels of the same role no longer skips one of them
+- **tsp-toolkit-script-gen** - Measurement buffers of MPSU channels are now referenced correctly in generated scripts
+- **tsp-toolkit-script-gen** - Updated Script Gen styling to remain compatible with VSCode's theme variables
+- **tsp-toolkit-trigger-flow** - Make the names of the pulse blocks match the name on the SVG
+- Hide the inline Connect action for a resource while it is connecting and ignore duplicate attempts for the same instrument.
+- Close the credential prompts when an instrument connection is cancelled or times out.
+
 ## [1.6.0]
 
 ### Changed
@@ -597,7 +623,8 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - Feature to retrieve TSP-Link network details
 
 <!-- Version Comparison Links -->
-[Unreleased]: https://github.com/tektronix/tsp-toolkit/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/tektronix/tsp-toolkit/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/tektronix/tsp-toolkit/releases/tag/v1.6.1
 [1.6.0]: https://github.com/tektronix/tsp-toolkit/releases/tag/v1.6.0
 [1.5.2]: https://github.com/tektronix/tsp-toolkit/releases/tag/v1.5.2
 [1.5.1]: https://github.com/tektronix/tsp-toolkit/releases/tag/v1.5.1

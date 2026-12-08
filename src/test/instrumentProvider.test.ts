@@ -369,6 +369,11 @@ suite("Instrument hiding Test Suite", function () {
             "CONN.*Hidden",
         )
         assert.include(
+            contextMenu.find((item) => item.command === "tsp.openTerminalIP")
+                ?.when ?? "",
+            "!(viewItem =~ /CONN.*Connecting.*/)",
+        )
+        assert.include(
             contextMenu.find(
                 (item) => item.command === "InstrumentsExplorer.save",
             )?.when ?? "",
