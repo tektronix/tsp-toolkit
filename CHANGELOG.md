@@ -24,6 +24,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - Tab key can be used to jump to the next input in the list edit window.
 - **tsp-toolkit-script-gen** - "Save As" option for generated script
 - **tsp-toolkit-script-gen** - tsp-link support (all supported slot channels are listed in UI along with module model)
+- **tsp-toolkit-script-gen** - Support multiple mainframe support via TSP-Link
 
 ### Changed
 - **tsp-toolkit-script-gen** - Dramatically simplify and shorten generated scripts, making them easier to read and understand
