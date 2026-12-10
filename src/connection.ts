@@ -113,6 +113,8 @@ export function contextValueStatus(
  * A tree item that holds the details of an instrument connection interface/protocol
  */
 export class Connection extends vscode.TreeItem implements vscode.Disposable {
+    private static readonly _instrumentsInProgress = new Set<Instrument>()
+
     private _lastFound = new Date(0)
     private _type: IoType = IoType.Lan
     private _addr: string = ""
@@ -1307,7 +1309,11 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             func: "Connection.connect()",
         }
 
-        if (this._connectInProgress) {
+        const parent = this.parent
+        if (
+            this._connectInProgress ||
+            (parent && Connection._instrumentsInProgress.has(parent))
+        ) {
             return false
         }
 
@@ -1317,8 +1323,12 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         }
 
         // Set this before starting progress or connection work so duplicate
-        // command invocations cannot start a second attempt in the same tick.
+        // command invocations or alternate interfaces cannot start another
+        // attempt for the same instrument.
         this._connectInProgress = true
+        if (parent) {
+            Connection._instrumentsInProgress.add(parent)
+        }
         try {
             const orig_status = this.status
 
@@ -1356,6 +1366,9 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             return result ?? false
         } finally {
             this._connectInProgress = false
+            if (parent) {
+                Connection._instrumentsInProgress.delete(parent)
+            }
         }
     }
 

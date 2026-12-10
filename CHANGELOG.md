@@ -41,7 +41,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - Measurement buffers of MPSU channels are now referenced correctly in generated scripts
 - **tsp-toolkit-script-gen** - Updated Script Gen styling to remain compatible with VSCode's theme variables
 - **tsp-toolkit-trigger-flow** - Make the names of the pulse blocks match the name on the SVG
-- Hide the inline Connect action for a resource while it is connecting and ignore duplicate attempts for the same instrument.
+- Hide Connect actions across an instrument’s interfaces while it is connecting, and ignore duplicate connection attempts.
 - Close the credential prompts when an instrument connection is cancelled or times out.
 
 ## [1.6.0]

@@ -613,6 +613,9 @@ export class Instrument extends vscode.TreeItem implements vscode.Disposable {
             this._connections
                 .filter((c) => c.status !== ConnectionStatus.Connected)
                 .forEach((c) => c.enable(false))
+        } else if (this._status === ConnectionStatus.Connecting) {
+            // Disable all interfaces while one connection to this instrument is starting.
+            this._connections.forEach((c) => c.enable(false))
         } else {
             for (const c of this._connections) {
                 c.enable(!this._hidden)
