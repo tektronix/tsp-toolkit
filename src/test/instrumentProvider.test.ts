@@ -519,6 +519,12 @@ suite("Instrument hiding Test Suite", function () {
         assert.isFalse(lan.enabled)
         assert.isFalse(usb.enabled)
 
+        lan.status = ConnectionStatus.Connected
+        instrument.updateStatus()
+
+        assert.isTrue(lan.enabled)
+        assert.isFalse(usb.enabled)
+
         lan.status = ConnectionStatus.Active
         instrument.updateStatus()
 
