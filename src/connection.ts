@@ -43,6 +43,7 @@ export type LoginStatus =
  * Identifies who/what triggered a connection attempt's cancellation.
  */
 type CancelReason = "user" | "timeout"
+type InstrumentLockAcquirer = (instrument: Instrument) => boolean
 
 export function connectionStatusIcon(
     status: ConnectionStatus | undefined,
@@ -113,6 +114,8 @@ export function contextValueStatus(
  * A tree item that holds the details of an instrument connection interface/protocol
  */
 export class Connection extends vscode.TreeItem implements vscode.Disposable {
+    private static readonly _instrumentsInProgress = new Set<Instrument>()
+
     private _lastFound = new Date(0)
     private _type: IoType = IoType.Lan
     private _addr: string = ""
@@ -330,6 +333,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         cancel: vscode.CancellationToken,
         orig_status: ConnectionStatus | undefined,
         LOGLOC: { file: string; func: string },
+        acquireInstrumentLock: InstrumentLockAcquirer,
     ): Promise<boolean> {
         const configuredTimeout = vscode.workspace
             .getConfiguration("tsp")
@@ -349,6 +353,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 orig_status,
                 LOGLOC,
                 () => "user",
+                acquireInstrumentLock,
             )
         }
 
@@ -404,6 +409,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 orig_status,
                 LOGLOC,
                 () => cancelReason ?? "user",
+                acquireInstrumentLock,
             )
         } finally {
             clearTimeout(timeoutHandle)
@@ -420,6 +426,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         orig_status: ConnectionStatus | undefined,
         LOGLOC: { file: string; func: string },
         getCancelReason: () => CancelReason,
+        acquireInstrumentLock: InstrumentLockAcquirer,
     ): Promise<boolean> {
         const cancelIfRequested = (): boolean => {
             if (!cancel.isCancellationRequested) {
@@ -629,6 +636,12 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
 
             const trackedInstrument =
                 InstrumentProvider.instance.addOrUpdateInstrument(this._parent)
+            if (!acquireInstrumentLock(trackedInstrument)) {
+                // Another interface may have claimed this instrument while
+                // this typed connection was still discovering its identity.
+                this.status = orig_status
+                return false
+            }
             await InstrumentProvider.instance.saveInstrument(trackedInstrument)
 
             // check after await: save operation may complete after cancellation
@@ -1307,7 +1320,11 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             func: "Connection.connect()",
         }
 
-        if (this._connectInProgress) {
+        const parent = this.parent
+        if (
+            this._connectInProgress ||
+            (parent && Connection._instrumentsInProgress.has(parent))
+        ) {
             return false
         }
 
@@ -1316,9 +1333,32 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             return true
         }
 
+        // A typed address has no parent until discovery identifies the device.
+        // Keep the lock owned here so it can be acquired later and released below.
+        let lockedInstrument: Instrument | undefined
+        const acquireInstrumentLock: InstrumentLockAcquirer = (instrument) => {
+            if (lockedInstrument === instrument) {
+                return true
+            }
+            if (Connection._instrumentsInProgress.has(instrument)) {
+                return false
+            }
+
+            if (lockedInstrument) {
+                Connection._instrumentsInProgress.delete(lockedInstrument)
+            }
+            Connection._instrumentsInProgress.add(instrument)
+            lockedInstrument = instrument
+            return true
+        }
+
         // Set this before starting progress or connection work so duplicate
-        // command invocations cannot start a second attempt in the same tick.
+        // command invocations or alternate interfaces cannot start another
+        // attempt for the same instrument.
         this._connectInProgress = true
+        if (parent) {
+            acquireInstrumentLock(parent)
+        }
         try {
             const orig_status = this.status
 
@@ -1334,6 +1374,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                     progressContext.token,
                     orig_status,
                     LOGLOC,
+                    acquireInstrumentLock,
                 )
             }
 
@@ -1350,12 +1391,18 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                         cancel,
                         orig_status,
                         LOGLOC,
+                        acquireInstrumentLock,
                     ),
             )
 
             return result ?? false
         } finally {
             this._connectInProgress = false
+            // Discovery may replace the initial parent with the provider's
+            // canonical instrument, so release the exact object we acquired.
+            if (lockedInstrument) {
+                Connection._instrumentsInProgress.delete(lockedInstrument)
+            }
         }
     }
 

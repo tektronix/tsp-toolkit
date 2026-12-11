@@ -37,6 +37,7 @@ class MockConnection {
     parent?: Instrument
     terminal?: { exitStatus?: unknown }
     disposed = false
+    enabled = true
     constructor(
         public addr: string,
         public type: string,
@@ -46,7 +47,9 @@ class MockConnection {
         return new MockConnection(info.instr_address, info.io_type)
     }
 
-    enable() {}
+    enable(enabled: boolean) {
+        this.enabled = enabled
+    }
     dispose() {
         this.disposed = true
     }
@@ -501,6 +504,32 @@ suite("Instrument hiding Test Suite", function () {
                 type: "lan",
             } as unknown as Parameters<InstrumentProvider["getConnection"]>[0]),
         )
+    })
+
+    test("Connecting disables Connect for every interface on the instrument", function () {
+        const fixture = createFixture()
+        const instrument = fixture.instruments.Instrument.from(entry())
+        const lan = instrument.connections[0] as unknown as MockConnection
+        const usb = new MockConnection("USB0::SN-1::INSTR", "Visa")
+        ;(instrument.connections as unknown as MockConnection[]).push(usb)
+
+        lan.status = ConnectionStatus.Connecting
+        instrument.updateStatus()
+
+        assert.isFalse(lan.enabled)
+        assert.isFalse(usb.enabled)
+
+        lan.status = ConnectionStatus.Connected
+        instrument.updateStatus()
+
+        assert.isTrue(lan.enabled)
+        assert.isFalse(usb.enabled)
+
+        lan.status = ConnectionStatus.Active
+        instrument.updateStatus()
+
+        assert.isTrue(lan.enabled)
+        assert.isTrue(usb.enabled)
     })
 
     test("Discovery does not downgrade a connection with a live terminal", function () {
