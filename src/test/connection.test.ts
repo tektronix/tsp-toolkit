@@ -1,6 +1,7 @@
 // These tests exercise the real Connection implementation with minimal VS Code
-// and provider stubs. Keep them separate from instrumentProvider.test.ts,
-// which substitutes MockConnection and therefore cannot cover Connection.connect().
+// and provider stubs. The lock-conflict regression also loads the real Instrument
+// class so its connection merge behavior is covered. Keep this separate from
+// instrumentProvider.test.ts, which substitutes MockConnection.
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
@@ -50,6 +51,20 @@ class MockInstrument {
     }
 }
 
+interface InstrumentHarness {
+    info: Record<string, string>
+    name?: string
+    connections: ConnectionHarness[]
+    savingTspOutput: boolean
+    addConnection(connection: ConnectionHarness): void
+    updateInfo(info: Record<string, string>): void
+}
+
+type InstrumentConstructor = new (
+    info: Record<string, string>,
+    name?: string,
+) => InstrumentHarness
+
 interface CancellationToken {
     isCancellationRequested: boolean
     onCancellationRequested: (listener: () => void) => { dispose(): void }
@@ -59,10 +74,12 @@ interface Progress {
     report(value: { message?: string; increment?: number }): void
 }
 
-type AcquireInstrumentLock = (instrument: MockInstrument) => boolean
+type AcquireInstrumentLock = (instrument: InstrumentHarness) => boolean
 
 interface ConnectionHarness {
-    parent?: MockInstrument
+    parent?: InstrumentHarness
+    status: ConnectionStatus | undefined
+    disposed?: boolean
     checkLogin(): Promise<{ type: string }>
     ping(): Promise<Record<string, string>>
     connect(
@@ -98,10 +115,14 @@ type ConnectionConstructor = new (
  * Loads the production Connection class while replacing VS Code and provider
  * dependencies, allowing its connection lifecycle to be tested in Node.
  */
-function loadConnection(provider: {
-    addOrUpdateInstrument(instrument: MockInstrument): MockInstrument
-    saveInstrument(instrument: MockInstrument): Promise<void>
-}): ConnectionConstructor {
+function loadConnection(
+    provider: {
+        instruments: InstrumentHarness[]
+        addOrUpdateInstrument(instrument: InstrumentHarness): InstrumentHarness
+        saveInstrument(instrument: InstrumentHarness): Promise<void>
+    },
+    instrumentClass: InstrumentConstructor = MockInstrument,
+): ConnectionConstructor {
     // Load the implementation with controlled dependencies so this test can
     // run outside the VS Code extension host.
     class MockTreeItem {
@@ -148,7 +169,7 @@ function loadConnection(provider: {
                 warn() {},
             },
         },
-        "./instrument": { Instrument: MockInstrument },
+        "./instrument": { Instrument: instrumentClass },
         "./instrumentProvider": {
             CULL_THRESHOLD_MS: 60_000,
             InstrumentProvider: { instance: provider },
@@ -174,6 +195,76 @@ function loadConnection(provider: {
     return (exports as { Connection: ConnectionConstructor }).Connection
 }
 
+/**
+ * Loads the production Instrument class with lightweight VS Code dependencies.
+ * The lock-conflict test needs its real addConnection() merge behavior.
+ */
+function loadInstrument(): InstrumentConstructor {
+    class MockTreeItem {
+        description?: string
+        tooltip?: unknown
+        contextValue?: string
+        iconPath?: unknown
+        label?: string
+
+        constructor(label: string) {
+            this.label = label
+        }
+    }
+
+    class MockMarkdownString {
+        constructor(value: string) {
+            void value
+        }
+    }
+
+    class MockConnection {
+        static from() {
+            return undefined
+        }
+    }
+
+    const dependencies: Record<string, unknown> = {
+        vscode: {
+            TreeItem: MockTreeItem,
+            TreeItemCollapsibleState: { Collapsed: 1, Expanded: 2, None: 0 },
+            EventEmitter: MockEventEmitter,
+            MarkdownString: MockMarkdownString,
+        },
+        "./resourceManager": {
+            idn_to_string: () => "",
+            IoType: { Lan: "Lan", Visa: "Visa" },
+        },
+        "./connection": {
+            Connection: MockConnection,
+            ConnectionStatus,
+            connectionStatusIcon: () => undefined,
+            contextValueStatus: (value: string, status: ConnectionStatus) =>
+                value.replace(
+                    /Hidden|Inactive|Active|Connecting|Connected/,
+                    ConnectionStatus[status],
+                ),
+        },
+    }
+    const source = readFileSync(join(__dirname, "..", "instrument.ts"), "utf8")
+    const compiled = transpileModule(source, {
+        compilerOptions: {
+            module: ModuleKind.CommonJS,
+            target: ScriptTarget.ES2022,
+        },
+    }).outputText
+    const exports = {}
+    const requireFromTest = createRequire(__filename)
+
+    runInNewContext(compiled, {
+        exports,
+        require: (name: string): unknown =>
+            name in dependencies ? dependencies[name] : requireFromTest(name),
+    })
+
+    return (exports as { Instrument: InstrumentConstructor }).Instrument
+}
+
 /** Creates a manually controlled promise for testing an in-flight save. */
 function deferred<T>() {
     let resolve!: (value: T | PromiseLike<T>) => void
@@ -194,6 +285,7 @@ suite("Connection locking", function () {
             firmware_rev: "1.0",
         })
         const provider = {
+            instruments: [trackedInstrument],
             addOrUpdateInstrument: (instrument: MockInstrument) => {
                 // Discovery may resolve a newly typed connection to an
                 // existing instrument object with a different identity.
@@ -239,10 +331,8 @@ suite("Connection locking", function () {
                 acquireInstrumentLock,
             )
 
-        // A typed connection begins without a parent; discovery and provider
-        // registration happen before the save promise yields control.
-        // Keep persistence pending to hold the discovered instrument lock while
-        // a second interface tries to connect.
+        // Hold persistence after typed discovery has acquired the tracked
+        // instrument lock, while another interface attempts to connect.
         const firstAttempt = first.connect(undefined, { progress, token })
         await saveStarted.promise
 
@@ -261,5 +351,92 @@ suite("Connection locking", function () {
         // A retry succeeding proves finally released the canonical instrument lock.
         second.runConnectFlowWithTimeout = () => Promise.resolve(true)
         assert.isTrue(await second.connect(undefined, { progress, token }))
+    })
+
+    // Verify a lock conflict is rejected before the real instrument merge can
+    // forward a duplicate address's status or replace a LAN alias.
+    test("a rejected typed connection does not merge into the locked instrument", async function () {
+        for (const address of ["192.0.2.1", "192.0.2.2"]) {
+            const RealInstrument = loadInstrument()
+            const trackedInstrument = new RealInstrument({
+                vendor: "Keithley",
+                model: "MP5103",
+                serial_number: "SN-1",
+                firmware_rev: "1.0",
+            })
+            const Connection = loadConnection(
+                {
+                    instruments: [trackedInstrument],
+                    addOrUpdateInstrument: (instrument) => {
+                        const tracked = trackedInstrument
+                        for (const connection of instrument.connections) {
+                            // Delegate to the production merge logic so this
+                            // test catches status forwarding and alias replacement.
+                            tracked.addConnection(connection)
+                        }
+                        return tracked
+                    },
+                    saveInstrument: () => Promise.resolve(),
+                },
+                RealInstrument,
+            )
+            const inFlightConnection = new Connection(
+                "Lan",
+                "192.0.2.1",
+                undefined,
+            )
+            trackedInstrument.addConnection(inFlightConnection)
+            inFlightConnection.status = ConnectionStatus.Connecting
+
+            const finishFirstAttempt = deferred<boolean>()
+            inFlightConnection.runConnectFlowWithTimeout = () =>
+                finishFirstAttempt.promise
+            const token: CancellationToken = {
+                isCancellationRequested: false,
+                onCancellationRequested: () => ({ dispose() {} }),
+            }
+            const progress: Progress = { report() {} }
+            const firstAttempt = inFlightConnection.connect(undefined, {
+                progress,
+                token,
+            })
+
+            // Exercise both a duplicate LAN address (status forwarding) and a
+            // different LAN address (which would replace the tracked interface).
+            const typedConnection = new Connection("Lan", address, undefined)
+            typedConnection.checkLogin = () =>
+                Promise.resolve({ type: "NotPrompted" })
+            typedConnection.ping = () => Promise.resolve(trackedInstrument.info)
+            typedConnection.runConnectFlowWithTimeout = (
+                name,
+                flowProgress,
+                cancel,
+                origStatus,
+                logLocation,
+                acquireLock,
+            ) =>
+                typedConnection.runConnectFlow(
+                    name,
+                    flowProgress,
+                    cancel,
+                    origStatus,
+                    logLocation,
+                    () => "user",
+                    acquireLock,
+                )
+
+            // The provider merge uses the real Instrument.addConnection(), which
+            // would forward status for a duplicate address or replace a LAN alias.
+            assert.isFalse(
+                await typedConnection.connect(undefined, { progress, token }),
+            )
+            assert.deepEqual(trackedInstrument.connections, [
+                inFlightConnection,
+            ])
+            assert.equal(inFlightConnection.status, ConnectionStatus.Connecting)
+
+            finishFirstAttempt.resolve(false)
+            assert.isFalse(await firstAttempt)
+        }
     })
 })

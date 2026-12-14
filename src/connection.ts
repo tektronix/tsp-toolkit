@@ -634,15 +634,32 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 return false
             }
 
-            const trackedInstrument =
-                InstrumentProvider.instance.addOrUpdateInstrument(this._parent)
-            if (!acquireInstrumentLock(trackedInstrument)) {
-                // Another interface may have claimed this instrument while
-                // this typed connection was still discovering its identity.
+            const provider = InstrumentProvider.instance
+            const trackedInstrument = provider.instruments.find(
+                (instrument) =>
+                    instrument.info.model === this._parent?.info.model &&
+                    instrument.info.serial_number ===
+                        this._parent?.info.serial_number,
+            )
+            const instrumentToLock = trackedInstrument ?? this._parent
+
+            // Resolve and lock the canonical instrument before addOrUpdateInstrument
+            // can merge this connection or replace an existing interface.
+            if (!acquireInstrumentLock(instrumentToLock)) {
                 this.status = orig_status
                 return false
             }
-            await InstrumentProvider.instance.saveInstrument(trackedInstrument)
+
+            const registeredInstrument = provider.addOrUpdateInstrument(
+                this._parent,
+            )
+            if (registeredInstrument !== instrumentToLock) {
+                // The provider must register the same instrument resolved above;
+                // fail safely rather than continue without holding its lock.
+                this.status = orig_status
+                return false
+            }
+            await provider.saveInstrument(registeredInstrument)
 
             // check after await: save operation may complete after cancellation
             if (cancelIfRequested()) {
