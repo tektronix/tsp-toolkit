@@ -111,6 +111,11 @@ type ConnectionConstructor = new (
     found: Date | undefined,
 ) => ConnectionHarness
 
+interface TerminalHarness {
+    show(preserveFocus?: boolean): void
+    dispose(): void
+}
+
 /**
  * Loads the production Connection class while replacing VS Code and provider
  * dependencies, allowing its connection lifecycle to be tested in Node.
@@ -122,6 +127,10 @@ function loadConnection(
         saveInstrument(instrument: InstrumentHarness): Promise<void>
     },
     instrumentClass: InstrumentConstructor = MockInstrument,
+    createTerminal: () => TerminalHarness = () => ({
+        show() {},
+        dispose() {},
+    }),
 ): ConnectionConstructor {
     // Load the implementation with controlled dependencies so this test can
     // run outside the VS Code extension host.
@@ -154,6 +163,15 @@ function loadConnection(
         EventEmitter: MockEventEmitter,
         ThemeIcon: MockThemeIcon,
         ThemeColor: MockThemeColor,
+        TerminalExitReason: { Process: 1 },
+        Uri: { file: (path: string) => path },
+        workspace: {
+            getConfiguration: () => ({ get: () => false }),
+        },
+        window: {
+            createTerminal,
+            onDidCloseTerminal: () => ({ dispose() {} }),
+        },
     }
     const dependencies: Record<string, unknown> = {
         vscode,
@@ -188,11 +206,38 @@ function loadConnection(
 
     runInNewContext(compiled, {
         exports,
+        __dirname: join(__dirname, ".."),
         require: (name: string): unknown =>
             name in dependencies ? dependencies[name] : requireFromTest(name),
     })
 
     return (exports as { Connection: ConnectionConstructor }).Connection
+}
+
+/** Configure discovery responses and run the real connect-flow implementation. */
+function prepareSuccessfulDiscovery(
+    connection: ConnectionHarness,
+    info: Record<string, string>,
+): void {
+    connection.checkLogin = () => Promise.resolve({ type: "NotPrompted" })
+    connection.ping = () => Promise.resolve(info)
+    connection.runConnectFlowWithTimeout = (
+        name,
+        progress,
+        cancel,
+        origStatus,
+        logLocation,
+        acquireInstrumentLock,
+    ) =>
+        connection.runConnectFlow(
+            name,
+            progress,
+            cancel,
+            origStatus,
+            logLocation,
+            () => "user",
+            acquireInstrumentLock,
+        )
 }
 
 /**
@@ -351,6 +396,156 @@ suite("Connection locking", function () {
         // A retry succeeding proves finally released the canonical instrument lock.
         second.runConnectFlowWithTimeout = () => Promise.resolve(true)
         assert.isTrue(await second.connect(undefined, { progress, token }))
+    })
+
+    test("a failed save restores the original connection status and allows retry", async function () {
+        const saveError = new Error("Unable to persist instrument settings")
+        const provider = {
+            instruments: [] as InstrumentHarness[],
+            addOrUpdateInstrument: (instrument: InstrumentHarness) => {
+                provider.instruments.push(instrument)
+                return instrument
+            },
+            saveInstrument: () => Promise.reject(saveError),
+        }
+        const Connection = loadConnection(provider)
+        const connection = new Connection("Lan", "192.0.2.1", undefined)
+        const originalStatus = ConnectionStatus.Active
+        const token: CancellationToken = {
+            isCancellationRequested: false,
+            onCancellationRequested: () => ({ dispose() {} }),
+        }
+        const progress: Progress = { report() {} }
+
+        connection.status = originalStatus
+        prepareSuccessfulDiscovery(connection, {
+            vendor: "Keithley",
+            model: "MP5103",
+            serial_number: "SN-1",
+            firmware_rev: "1.0",
+        })
+
+        let caughtError: unknown
+        try {
+            await connection.connect(undefined, { progress, token })
+        } catch (error) {
+            caughtError = error
+        }
+
+        assert.strictEqual(caughtError, saveError)
+        assert.equal(connection.status, originalStatus)
+
+        // A subsequent attempt entering its flow proves the in-progress guard
+        // and instrument lock were released after the failed save.
+        connection.runConnectFlowWithTimeout = () => Promise.resolve(true)
+        assert.isTrue(await connection.connect(undefined, { progress, token }))
+    })
+
+    test("a terminal startup failure cleans up and restores status", async function () {
+        const startupError = new Error("Unable to show terminal")
+        let disposeCount = 0
+        const provider = {
+            instruments: [] as InstrumentHarness[],
+            addOrUpdateInstrument: (instrument: InstrumentHarness) => {
+                provider.instruments.push(instrument)
+                return instrument
+            },
+            saveInstrument: () => Promise.resolve(),
+        }
+        const Connection = loadConnection(provider, undefined, () => ({
+            show() {
+                throw startupError
+            },
+            dispose() {
+                disposeCount++
+            },
+        }))
+        const connection = new Connection("Lan", "192.0.2.1", undefined)
+        const originalStatus = ConnectionStatus.Active
+        const token: CancellationToken = {
+            isCancellationRequested: false,
+            onCancellationRequested: () => ({ dispose() {} }),
+        }
+        const progress: Progress = { report() {} }
+
+        connection.status = originalStatus
+        prepareSuccessfulDiscovery(connection, {
+            vendor: "Keithley",
+            model: "MP5103",
+            serial_number: "SN-1",
+            firmware_rev: "1.0",
+        })
+
+        let caughtError: unknown
+        try {
+            await connection.connect(undefined, { progress, token })
+        } catch (error) {
+            caughtError = error
+        }
+
+        assert.strictEqual(caughtError, startupError)
+        assert.equal(disposeCount, 1)
+        assert.equal(connection.status, originalStatus)
+
+        // A retry can enter a fresh flow only if the failed terminal was cleared.
+        connection.runConnectFlowWithTimeout = () => Promise.resolve(true)
+        assert.isTrue(await connection.connect(undefined, { progress, token }))
+    })
+
+    test("a reporting failure after connection setup preserves the live terminal", async function () {
+        const reportError = new Error("Unable to report connection progress")
+        let disposeCount = 0
+        let showCount = 0
+        const provider = {
+            instruments: [] as InstrumentHarness[],
+            addOrUpdateInstrument: (instrument: InstrumentHarness) => {
+                provider.instruments.push(instrument)
+                return instrument
+            },
+            saveInstrument: () => Promise.resolve(),
+        }
+        const Connection = loadConnection(provider, undefined, () => ({
+            show() {
+                showCount++
+            },
+            dispose() {
+                disposeCount++
+            },
+        }))
+        const connection = new Connection("Lan", "192.0.2.1", undefined)
+        const token: CancellationToken = {
+            isCancellationRequested: false,
+            onCancellationRequested: () => ({ dispose() {} }),
+        }
+        const progress: Progress = {
+            report({ message }) {
+                if (message?.startsWith("Connected to instrument")) {
+                    throw reportError
+                }
+            },
+        }
+
+        prepareSuccessfulDiscovery(connection, {
+            vendor: "Keithley",
+            model: "MP5103",
+            serial_number: "SN-1",
+            firmware_rev: "1.0",
+        })
+
+        let caughtError: unknown
+        try {
+            await connection.connect(undefined, { progress, token })
+        } catch (error) {
+            caughtError = error
+        }
+
+        assert.strictEqual(caughtError, reportError)
+        assert.equal(connection.status, ConnectionStatus.Connected)
+        assert.equal(disposeCount, 0)
+
+        // Existing live terminals remain reusable after non-critical reporting fails.
+        assert.isTrue(await connection.connect(undefined, { progress, token }))
+        assert.equal(showCount, 2)
     })
 
     // Verify a lock conflict is rejected before the real instrument merge can

@@ -459,6 +459,9 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             this.status = orig_status
         })
 
+        let createdTerminal: vscode.Terminal | undefined
+        let connectionEstablished = false
+
         try {
             if (cancelIfRequested()) {
                 return false
@@ -719,7 +722,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
 
             Log.debug("Starting VSCode Terminal", LOGLOC)
 
-            this._terminal = vscode.window.createTerminal({
+            createdTerminal = vscode.window.createTerminal({
                 name: this._parent.name,
                 shellPath: EXECUTABLE,
                 shellArgs: terminal_args,
@@ -745,6 +748,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                     ),
                 },
             })
+            this._terminal = createdTerminal
 
             this._terminal.show(false)
 
@@ -784,6 +788,10 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 }
             }, this)
 
+            // From here, the terminal and Connected state represent a live
+            // connection; later reporting failures must not roll it back.
+            connectionEstablished = true
+
             Log.debug(`Connected to ${this._parent.name}`, LOGLOC)
 
             progress.report({
@@ -791,6 +799,33 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             })
 
             return true
+        } catch (error) {
+            if (!connectionEstablished) {
+                if (createdTerminal) {
+                    // Clear the field before disposal so a close event caused
+                    // by cleanup cannot be mistaken for a user-closing terminal.
+                    if (this._terminal === createdTerminal) {
+                        this._terminal = undefined
+                    }
+
+                    try {
+                        createdTerminal.dispose()
+                    } catch (cleanupError) {
+                        // Keep the failure that caused startup to abort as the
+                        // caller-visible error, but don't hide cleanup failures.
+                        Log.error(
+                            `Failed to dispose terminal after connection startup failed: ${String(cleanupError)}`,
+                            LOGLOC,
+                        )
+                    }
+                }
+
+                // Awaited operations such as saveInstrument can fail without
+                // reaching a normal failure branch. Restore the retryable UI
+                // state only when this attempt did not establish a connection.
+                this.status = orig_status
+            }
+            throw error
         } finally {
             cancellationListener.dispose()
         }
