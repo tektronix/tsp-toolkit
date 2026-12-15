@@ -34,6 +34,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - The Open Script button now highlights only while its script tab is open.
 - **tsp-toolkit-script-gen** - Keep the status banner visible at the top while scrolling the UI.
 - **tsp-toolkit-script-gen** - Tab key can be used to submit the value and move to the next input in the list.
+- Notify the user that the fetch of example TSP scripts was cancelled when the user cancels
 - Increased the default instrument connection timeout from 30 to 100 seconds to allow more time for authentication and connection setup.
 
 ### Fixed
