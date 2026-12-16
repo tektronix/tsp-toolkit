@@ -35,6 +35,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - Keep the status banner visible at the top while scrolling the UI.
 - **tsp-toolkit-script-gen** - Tab key can be used to submit the value and move to the next input in the list.
 - Increased the default instrument connection timeout from 30 to 100 seconds to allow more time for authentication and connection setup.
+- **tsp-toolkit-script-gen** - Status message banner now shows multiple messages and is scrollable when reaches maximum height.
 
 ### Fixed
 - **tsp-toolkit-script-gen** - Waiting on more than two other channels of the same role no longer skips one of them
