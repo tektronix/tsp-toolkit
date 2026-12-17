@@ -665,6 +665,9 @@ export async function activate(context: vscode.ExtensionContext) {
                                 // The user can only select 1 based on the options above
                                 uri = user_uri[0]
                             } else {
+                                vscode.window.showErrorMessage(
+                                    "Fetching example scripts cancelled.",
+                                )
                                 return
                             }
                         }
