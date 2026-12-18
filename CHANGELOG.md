@@ -25,6 +25,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - "Save As" option for generated script
 - **tsp-toolkit-script-gen** - tsp-link support (all supported slot channels are listed in UI along with module model)
 - **tsp-toolkit-script-gen** - Support multiple mainframes via TSP-Link
+- **tsp-toolkit-script-gen** - Rewrite script gen UI with dioxus
 
 ### Changed
 - **tsp-toolkit-script-gen** - Dramatically simplify and shorten generated scripts, making them easier to read and understand
@@ -34,6 +35,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - The Open Script button now highlights only while its script tab is open.
 - **tsp-toolkit-script-gen** - Keep the status banner visible at the top while scrolling the UI.
 - **tsp-toolkit-script-gen** - Tab key can be used to submit the value and move to the next input in the list.
+- Notify the user that the fetch of example TSP scripts was cancelled when the user cancels
 - Increased the default instrument connection timeout from 30 to 100 seconds to allow more time for authentication and connection setup.
 - **tsp-toolkit-script-gen** - Status message banner now shows multiple messages and is scrollable when it reaches its maximum height.
 
