@@ -25,6 +25,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 - **tsp-toolkit-script-gen** - "Save As" option for generated script
 - **tsp-toolkit-script-gen** - tsp-link support (all supported slot channels are listed in UI along with module model)
 - **tsp-toolkit-script-gen** - Support multiple mainframes via TSP-Link
+- **tsp-toolkit-script-gen** - Rewrite script gen UI with dioxus
 
 ### Changed
 - **tsp-toolkit-script-gen** - Dramatically simplify and shorten generated scripts, making them easier to read and understand
