@@ -43,6 +43,7 @@ export type LoginStatus =
  * Identifies who/what triggered a connection attempt's cancellation.
  */
 type CancelReason = "user" | "timeout"
+type InstrumentLockAcquirer = (instrument: Instrument) => boolean
 
 export function connectionStatusIcon(
     status: ConnectionStatus | undefined,
@@ -113,6 +114,8 @@ export function contextValueStatus(
  * A tree item that holds the details of an instrument connection interface/protocol
  */
 export class Connection extends vscode.TreeItem implements vscode.Disposable {
+    private static readonly _instrumentsInProgress = new Set<Instrument>()
+
     private _lastFound = new Date(0)
     private _type: IoType = IoType.Lan
     private _addr: string = ""
@@ -128,6 +131,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
     private _terminal: vscode.Terminal | undefined = undefined
     private _background_process: child.ChildProcess | undefined = undefined
     private _updateInProgress = false
+    private _connectInProgress = false
 
     readonly onChangedStatus: vscode.Event<ConnectionStatus | undefined> =
         this._onChangedStatus.event
@@ -329,15 +333,16 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         cancel: vscode.CancellationToken,
         orig_status: ConnectionStatus | undefined,
         LOGLOC: { file: string; func: string },
+        acquireInstrumentLock: InstrumentLockAcquirer,
     ): Promise<boolean> {
         const configuredTimeout = vscode.workspace
             .getConfiguration("tsp")
-            .get<number>("connectionTimeout", 30)
+            .get<number>("connectionTimeout", 100)
 
         const timeoutSeconds =
             Number.isFinite(configuredTimeout) && configuredTimeout >= 0
                 ? configuredTimeout
-                : 30
+                : 100
 
         // A timeout of 0 explicitly disables the connection timeout.
         if (timeoutSeconds === 0) {
@@ -348,6 +353,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 orig_status,
                 LOGLOC,
                 () => "user",
+                acquireInstrumentLock,
             )
         }
 
@@ -403,6 +409,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 orig_status,
                 LOGLOC,
                 () => cancelReason ?? "user",
+                acquireInstrumentLock,
             )
         } finally {
             clearTimeout(timeoutHandle)
@@ -419,6 +426,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         orig_status: ConnectionStatus | undefined,
         LOGLOC: { file: string; func: string },
         getCancelReason: () => CancelReason,
+        acquireInstrumentLock: InstrumentLockAcquirer,
     ): Promise<boolean> {
         const cancelIfRequested = (): boolean => {
             if (!cancel.isCancellationRequested) {
@@ -450,6 +458,9 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             this.terminateBackgroundProcessOnCancel()
             this.status = orig_status
         })
+
+        let createdTerminal: vscode.Terminal | undefined
+        let connectionEstablished = false
 
         try {
             if (cancelIfRequested()) {
@@ -513,8 +524,12 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                         return false
                     }
 
-                    const login_details =
-                        await this.promptDetails(login_required)
+                    // Cancel the input box with the connection attempt so the
+                    // in-progress guard can be released after timeout or cancel.
+                    const login_details = await this.promptDetails(
+                        login_required,
+                        cancel,
+                    )
 
                     // check after await: user may cancel while input box is open
                     if (cancelIfRequested()) {
@@ -622,9 +637,32 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 return false
             }
 
-            const trackedInstrument =
-                InstrumentProvider.instance.addOrUpdateInstrument(this._parent)
-            await InstrumentProvider.instance.saveInstrument(trackedInstrument)
+            const provider = InstrumentProvider.instance
+            const trackedInstrument = provider.instruments.find(
+                (instrument) =>
+                    instrument.info.model === this._parent?.info.model &&
+                    instrument.info.serial_number ===
+                        this._parent?.info.serial_number,
+            )
+            const instrumentToLock = trackedInstrument ?? this._parent
+
+            // Resolve and lock the canonical instrument before addOrUpdateInstrument
+            // can merge this connection or replace an existing interface.
+            if (!acquireInstrumentLock(instrumentToLock)) {
+                this.status = orig_status
+                return false
+            }
+
+            const registeredInstrument = provider.addOrUpdateInstrument(
+                this._parent,
+            )
+            if (registeredInstrument !== instrumentToLock) {
+                // The provider must register the same instrument resolved above;
+                // fail safely rather than continue without holding its lock.
+                this.status = orig_status
+                return false
+            }
+            await provider.saveInstrument(registeredInstrument)
 
             // check after await: save operation may complete after cancellation
             if (cancelIfRequested()) {
@@ -684,7 +722,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
 
             Log.debug("Starting VSCode Terminal", LOGLOC)
 
-            this._terminal = vscode.window.createTerminal({
+            createdTerminal = vscode.window.createTerminal({
                 name: this._parent.name,
                 shellPath: EXECUTABLE,
                 shellArgs: terminal_args,
@@ -710,6 +748,7 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                     ),
                 },
             })
+            this._terminal = createdTerminal
 
             this._terminal.show(false)
 
@@ -749,6 +788,10 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                 }
             }, this)
 
+            // From here, the terminal and Connected state represent a live
+            // connection; later reporting failures must not roll it back.
+            connectionEstablished = true
+
             Log.debug(`Connected to ${this._parent.name}`, LOGLOC)
 
             progress.report({
@@ -756,6 +799,33 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             })
 
             return true
+        } catch (error) {
+            if (!connectionEstablished) {
+                if (createdTerminal) {
+                    // Clear the field before disposal so a close event caused
+                    // by cleanup cannot be mistaken for a user-closing terminal.
+                    if (this._terminal === createdTerminal) {
+                        this._terminal = undefined
+                    }
+
+                    try {
+                        createdTerminal.dispose()
+                    } catch (cleanupError) {
+                        // Keep the failure that caused startup to abort as the
+                        // caller-visible error, but don't hide cleanup failures.
+                        Log.error(
+                            `Failed to dispose terminal after connection startup failed: ${String(cleanupError)}`,
+                            LOGLOC,
+                        )
+                    }
+                }
+
+                // Awaited operations such as saveInstrument can fail without
+                // reaching a normal failure branch. Restore the retryable UI
+                // state only when this attempt did not establish a connection.
+                this.status = orig_status
+            }
+            throw error
         } finally {
             cancellationListener.dispose()
         }
@@ -886,11 +956,14 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         }
     }
 
-    async promptDetails(reqs: {
-        username: boolean
-        password: boolean
-        keyring?: string
-    }): Promise<{
+    async promptDetails(
+        reqs: {
+            username: boolean
+            password: boolean
+            keyring?: string
+        },
+        token: vscode.CancellationToken,
+    ): Promise<{
         username?: string
         password?: string
         keyring?: string
@@ -919,12 +992,15 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         }
 
         if (reqs.username) {
-            const username = await vscode.window.showInputBox({
-                title: "Enter Username",
-                placeHolder: "Username -- Leave blank for default user",
-                prompt: "Enter the username for the instrument to which you are trying to connect.",
-                ignoreFocusOut: true,
-            })
+            const username = await vscode.window.showInputBox(
+                {
+                    title: "Enter Username",
+                    placeHolder: "Username -- Leave blank for default user",
+                    prompt: "Enter the username for the instrument to which you are trying to connect.",
+                    ignoreFocusOut: true,
+                },
+                token,
+            )
 
             // Escape was pressed: cancel the login attempt instead of treating it as a blank username
             if (username === undefined) {
@@ -935,17 +1011,20 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
         }
 
         if (reqs.password) {
-            const password = await vscode.window.showInputBox({
-                title: "Enter Password",
-                placeHolder: "password",
-                password: true,
-                prompt: "Enter the password for the instrument to which you are trying to connect.",
-                ignoreFocusOut: true,
-                validateInput: (value: string) =>
-                    value.length === 0
-                        ? "Password field cannot be empty"
-                        : null,
-            })
+            const password = await vscode.window.showInputBox(
+                {
+                    title: "Enter Password",
+                    placeHolder: "password",
+                    password: true,
+                    prompt: "Enter the password for the instrument to which you are trying to connect.",
+                    ignoreFocusOut: true,
+                    validateInput: (value: string) =>
+                        value.length === 0
+                            ? "Password field cannot be empty"
+                            : null,
+                },
+                token,
+            )
 
             // Escape was pressed: cancel the login attempt instead of treating it as incorrect credentials
             if (password === undefined) {
@@ -1293,23 +1372,61 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
             func: "Connection.connect()",
         }
 
-        const orig_status = this.status
-        //this.status = ConnectionStatus.Connected
-
-        if (this._parent) {
-            this._parent.savingTspOutput = false
+        const parent = this.parent
+        if (
+            this._connectInProgress ||
+            (parent && Connection._instrumentsInProgress.has(parent))
+        ) {
+            return false
         }
 
-        if (!this._terminal) {
-            Log.debug("Creating terminal", LOGLOC)
+        if (this._terminal) {
+            this.showTerminal()
+            return true
+        }
 
+        // A typed address has no parent until discovery identifies the device.
+        // Keep the lock owned here so it can be acquired later and released below.
+        let lockedInstrument: Instrument | undefined
+        const acquireInstrumentLock: InstrumentLockAcquirer = (instrument) => {
+            if (lockedInstrument === instrument) {
+                return true
+            }
+            if (Connection._instrumentsInProgress.has(instrument)) {
+                return false
+            }
+
+            if (lockedInstrument) {
+                Connection._instrumentsInProgress.delete(lockedInstrument)
+            }
+            Connection._instrumentsInProgress.add(instrument)
+            lockedInstrument = instrument
+            return true
+        }
+
+        // Set this before starting progress or connection work so duplicate
+        // command invocations or alternate interfaces cannot start another
+        // attempt for the same instrument.
+        this._connectInProgress = true
+        if (parent) {
+            acquireInstrumentLock(parent)
+        }
+        try {
+            const orig_status = this.status
+
+            if (this._parent) {
+                this._parent.savingTspOutput = false
+            }
+
+            Log.debug("Creating terminal", LOGLOC)
             if (progressContext) {
-                return this.runConnectFlowWithTimeout(
+                return await this.runConnectFlowWithTimeout(
                     name,
                     progressContext.progress,
                     progressContext.token,
                     orig_status,
                     LOGLOC,
+                    acquireInstrumentLock,
                 )
             }
 
@@ -1326,14 +1443,19 @@ export class Connection extends vscode.TreeItem implements vscode.Disposable {
                         cancel,
                         orig_status,
                         LOGLOC,
+                        acquireInstrumentLock,
                     ),
             )
 
             return result ?? false
+        } finally {
+            this._connectInProgress = false
+            // Discovery may replace the initial parent with the provider's
+            // canonical instrument, so release the exact object we acquired.
+            if (lockedInstrument) {
+                Connection._instrumentsInProgress.delete(lockedInstrument)
+            }
         }
-
-        this.showTerminal()
-        return true
     }
 
     showTerminal() {
